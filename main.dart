@@ -17,6 +17,23 @@ String? calId; // تقويم الموبايل اللي بنحفظ فيه
 final bool android = Platform.isAndroid;
 final bool windows = Platform.isWindows;
 
+AndroidFlutterLocalNotificationsPlugin? get droid =>
+    plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+
+NotificationDetails alarmDetails() => NotificationDetails(
+      android: AndroidNotificationDetails('alarm_ch', 'تنبيهات المهام',
+          importance: Importance.max,
+          priority: Priority.max,
+          category: AndroidNotificationCategory.alarm,
+          fullScreenIntent: true,
+          audioAttributesUsage: AudioAttributesUsage.alarm,
+          playSound: true,
+          enableVibration: true,
+          autoCancel: false,
+          visibility: NotificationVisibility.public,
+          additionalFlags: Int32List.fromList([4])), // يكرر الصوت لحد ما تقفله
+    );
+
 class Item {
   int id, ts, pre, pri;
   String title;
@@ -31,28 +48,36 @@ class Item {
   String get body => pre == 0 ? 'دلوقتي' : 'فاضل $pre دقيقة';
 }
 
-Future<void> schedule(Item i) async {
-  if (!android) return;
-  await plugin.cancel(i.id);
-  if (i.done || i.at.isBefore(DateTime.now())) return;
-  await plugin.zonedSchedule(
-    i.id, i.head, i.body, tz.TZDateTime.from(i.at, tz.UTC),
-    NotificationDetails(
-      android: AndroidNotificationDetails('alarm_ch', 'تنبيهات المهام',
-          importance: Importance.max,
-          priority: Priority.max,
-          category: AndroidNotificationCategory.alarm,
-          fullScreenIntent: true,
-          audioAttributesUsage: AudioAttributesUsage.alarm,
-          playSound: true,
-          enableVibration: true,
-          autoCancel: false,
-          visibility: NotificationVisibility.public,
-          additionalFlags: Int32List.fromList([4])), // يكرر الصوت لحد ما تقفله
-    ),
-    androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-    uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
-  );
+String hm(DateTime d) =>
+    '${d.day}/${d.month}  ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+
+/// بترجع رسالة نتيجة. لو بدأت بـ ✔ يبقى التنبيه اتجدول، غير كده فيه مشكلة.
+Future<String> schedule(Item i) async {
+  if (!android) return '✔ تم الحفظ';
+  try {
+    await plugin.cancel(i.id);
+    if (i.done) return '✔ تم';
+    var when = i.at;
+    final now = DateTime.now();
+    if (when.isBefore(now)) {
+      if (DateTime.fromMillisecondsSinceEpoch(i.ts).isAfter(now)) {
+        // وقت التنبيه المبكر فات والميعاد لسه جاي: نبّه بعد ثواني
+        when = now.add(const Duration(seconds: 3));
+      } else {
+        return 'الميعاد فات، مفيش تنبيه اتجدول';
+      }
+    }
+    final exact = await droid?.canScheduleExactNotifications() ?? true;
+    if (!exact) return 'مفيش إذن "المنبّهات والتذكيرات". افتح الإعدادات من فوق وفعّله';
+    await plugin.zonedSchedule(
+      i.id, i.head, i.body, tz.TZDateTime.from(when, tz.UTC), alarmDetails(),
+      androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+      uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+    );
+    return '✔ التنبيه هيرن ${hm(when)}';
+  } catch (e) {
+    return 'خطأ في جدولة التنبيه: $e';
+  }
 }
 
 // ---- مزامنة مع تقويم الموبايل (عشان Claude يقدر يشوف المهام والمواعيد) ----
@@ -99,9 +124,8 @@ Future<void> main() async {
   if (android) {
     tz.initializeTimeZones();
     await plugin.initialize(const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')));
-    final a = plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-    await a?.requestNotificationsPermission();
-    await a?.requestExactAlarmsPermission();
+    await droid?.requestNotificationsPermission();
+    await droid?.requestExactAlarmsPermission();
     await initCalendar();
   } else if (windows) {
     await localNotifier.setup(appName: 'مهامي ومواعيدي', shortcutPolicy: ShortcutPolicy.requireCreate);
@@ -121,6 +145,79 @@ class App extends StatelessWidget {
         darkTheme: ThemeData(colorSchemeSeed: const Color(0xFF0E7C7B), brightness: Brightness.dark, useMaterial3: true),
         home: const Home(),
       );
+}
+
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({super.key});
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  bool? notif, exact;
+  String msg = '';
+
+  @override
+  void initState() { super.initState(); refresh(); }
+
+  Future<void> refresh() async {
+    if (android) {
+      notif = await droid?.areNotificationsEnabled();
+      exact = await droid?.canScheduleExactNotifications();
+    }
+    if (mounted) setState(() {});
+  }
+
+  String st(bool? v) => v == null ? 'غير معروف' : (v ? '✔ مفعّل' : '✖ مقفول');
+
+  Future<void> run(Future<void> Function() f, String ok) async {
+    try { await f(); msg = ok; } catch (e) { msg = 'خطأ: $e'; }
+    await refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('الإعدادات والتجربة')),
+      body: ListView(padding: const EdgeInsets.all(14), children: [
+        if (!android) const Padding(padding: EdgeInsets.all(8), child: Text('الإعدادات دي خاصة بأندرويد.')),
+        if (android) ...[
+          Card(child: ListTile(
+            title: const Text('الإشعارات'), subtitle: Text(st(notif)),
+            trailing: FilledButton(onPressed: () => run(() async { await droid?.requestNotificationsPermission(); }, 'اتطلب الإذن'), child: const Text('تفعيل')),
+          )),
+          Card(child: ListTile(
+            title: const Text('المنبّهات والتذكيرات'), subtitle: Text('${st(exact)}\nضروري عشان التنبيه يرن في ميعاده بالظبط'),
+            isThreeLine: true,
+            trailing: FilledButton(onPressed: () => run(() async { await droid?.requestExactAlarmsPermission(); }, 'اتطلب الإذن'), child: const Text('تفعيل')),
+          )),
+          Card(child: ListTile(
+            title: const Text('تقويم الموبايل'), subtitle: Text(calId != null ? '✔ متوصّل' : '✖ مش متوصّل (محتاج إذن التقويم)'),
+            trailing: FilledButton(onPressed: () => run(() async { await initCalendar(); }, 'اتطلب إذن التقويم'), child: const Text('تفعيل')),
+          )),
+          const SizedBox(height: 8),
+          FilledButton.tonal(
+            onPressed: () => run(() => plugin.show(999, 'تجربة إشعار', 'لو شايف ده يبقى الإشعارات شغالة ✔', alarmDetails()), 'اتبعت إشعار دلوقتي'),
+            child: const Text('جرّب إشعار دلوقتي'),
+          ),
+          const SizedBox(height: 8),
+          FilledButton.tonal(
+            onPressed: () => run(() async {
+              await plugin.zonedSchedule(998, 'تجربة منبّه', 'المنبّه المجدول شغال ✔',
+                  tz.TZDateTime.now(tz.UTC).add(const Duration(seconds: 15)), alarmDetails(),
+                  androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+                  uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime);
+            }, 'اتجدول منبّه بعد 15 ثانية. اقفل التطبيق من الشاشة اللي بتعرض التطبيقات المفتوحة واستنى'),
+            child: const Text('جرّب منبّه بعد 15 ثانية (اقفل التطبيق)'),
+          ),
+          const SizedBox(height: 14),
+          if (msg.isNotEmpty) Card(color: Theme.of(context).colorScheme.secondaryContainer, child: Padding(padding: const EdgeInsets.all(12), child: SelectableText(msg))),
+          const SizedBox(height: 14),
+          const Text('لو المنبّه المجدول مرنش والتطبيق مقفول: افتح إعدادات الموبايل ← التطبيقات ← مهامي ومواعيدي ← البطارية، واختار "غير مقيّد". وتأكد إن الإشعارات مفتوحة للتطبيق.'),
+        ],
+      ]),
+    );
+  }
 }
 
 class Home extends StatefulWidget {
@@ -174,12 +271,15 @@ class _HomeState extends State<Home> {
     if (mounted) setState(() {});
   }
 
-  String fmt(DateTime d) => '${d.day}/${d.month}  ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+  void say(String m) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 8)));
+  }
 
   Future<void> add() async {
     final tc = TextEditingController();
-    var appt = false, pri = 2, pre = 15;
-    var when = DateTime.now().add(const Duration(hours: 1));
+    var appt = false, pri = 2, pre = 0;
+    var when = DateTime.now().add(const Duration(minutes: 5));
     await showDialog(
       context: context,
       builder: (c) => StatefulBuilder(
@@ -212,7 +312,7 @@ class _HomeState extends State<Home> {
                 onChanged: (v) => set(() => pre = v!),
               ),
               ListTile(
-                title: Text(fmt(when)), trailing: const Icon(Icons.event),
+                title: Text(hm(when)), trailing: const Icon(Icons.event),
                 onTap: () async {
                   final d = await showDatePicker(context: c, initialDate: when, firstDate: DateTime.now().subtract(const Duration(days: 1)), lastDate: DateTime.now().add(const Duration(days: 3650)));
                   if (d == null) return;
@@ -226,14 +326,17 @@ class _HomeState extends State<Home> {
           actions: [
             TextButton(onPressed: () => Navigator.pop(c), child: const Text('إلغاء')),
             FilledButton(
-              onPressed: () {
+              onPressed: () async {
                 if (tc.text.trim().isEmpty) return;
                 final it = Item(DateTime.now().millisecondsSinceEpoch % 2147483647, tc.text.trim(), when.millisecondsSinceEpoch, pre, pri, appt);
                 items.add(it);
-                schedule(it);
-                syncCalendar(it).then((_) => persist());
-                Navigator.pop(c);
-                setState(() {});
+                await persist();
+                final r = await schedule(it);
+                await syncCalendar(it);
+                await persist();
+                if (c.mounted) Navigator.pop(c);
+                if (mounted) setState(() {});
+                say(r);
               },
               child: const Text('إضافة'),
             ),
@@ -247,7 +350,13 @@ class _HomeState extends State<Home> {
   Widget build(BuildContext context) {
     final list = [...items]..sort((a, b) => a.done == b.done ? a.ts.compareTo(b.ts) : (a.done ? 1 : -1));
     return Scaffold(
-      appBar: AppBar(title: const Text('مهامي ومواعيدي')),
+      appBar: AppBar(title: const Text('مهامي ومواعيدي'), actions: [
+        IconButton(
+          tooltip: 'الإعدادات',
+          icon: const Icon(Icons.settings),
+          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsPage())),
+        ),
+      ]),
       floatingActionButton: FloatingActionButton.extended(onPressed: add, icon: const Icon(Icons.add), label: const Text('إضافة')),
       body: list.isEmpty
           ? const Center(child: Text('مفيش حاجة لسه. اضغط إضافة.'))
@@ -261,7 +370,7 @@ class _HomeState extends State<Home> {
                   child: ListTile(
                     leading: Checkbox(value: i.done, onChanged: (v) { i.done = v!; schedule(i); syncCalendar(i).then((_) => persist()); setState(() {}); }),
                     title: Text((i.appt ? '📅 ' : '') + i.title, style: TextStyle(decoration: i.done ? TextDecoration.lineThrough : null, fontWeight: i.pri == 3 ? FontWeight.bold : null)),
-                    subtitle: Text(fmt(DateTime.fromMillisecondsSinceEpoch(i.ts)) + (late ? '  ·  فاتت' : ''), style: TextStyle(color: late ? Colors.red : null)),
+                    subtitle: Text(hm(DateTime.fromMillisecondsSinceEpoch(i.ts)) + (late ? '  ·  فاتت' : ''), style: TextStyle(color: late ? Colors.red : null)),
                     trailing: IconButton(icon: const Icon(Icons.close), onPressed: () { plugin.cancel(i.id); removeFromCalendar(i); items.remove(i); persist(); setState(() {}); }),
                   ),
                 );
