@@ -76,6 +76,32 @@ jobs:
               open(grv, 'w', encoding='utf-8').write(g)
           PY
 
+      - name: Keep rules for notifications (R8)
+        run: |
+          cat > app/android/app/proguard-rules.pro <<'EOF'
+          -keep class com.dexterous.flutterlocalnotifications.** { *; }
+          -keepattributes Signature
+          -keepattributes *Annotation*
+          -keep class com.google.gson.reflect.TypeToken { *; }
+          -keep class * extends com.google.gson.reflect.TypeToken
+          -keep class com.google.gson.** { *; }
+          EOF
+          python3 - <<'PY2'
+          import os
+          kts = 'app/android/app/build.gradle.kts'
+          grv = 'app/android/app/build.gradle'
+          if os.path.exists(kts):
+              p, key, add = kts, 'signingConfig = signingConfigs.getByName("debug")', '\n            proguardFiles("proguard-rules.pro")'
+          else:
+              p, key, add = grv, 'signingConfig signingConfigs.debug', "\n            proguardFiles 'proguard-rules.pro'"
+          g = open(p, encoding='utf-8').read()
+          if key in g:
+              open(p, 'w', encoding='utf-8').write(g.replace(key, key + add, 1))
+              print('proguard rules attached')
+          else:
+              print('WARNING: signingConfig line not found, rules not attached')
+          PY2
+
       - name: Build APK
         working-directory: app
         run: flutter build apk --release --no-shrink
