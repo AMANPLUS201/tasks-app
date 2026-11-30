@@ -78,7 +78,7 @@ jobs:
 
       - name: Build APK
         working-directory: app
-        run: flutter build apk --release
+        run: flutter build apk --release --no-shrink
 
       - name: Publish APK to Releases
         uses: softprops/action-gh-release@v2
