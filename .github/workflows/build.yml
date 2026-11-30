@@ -30,7 +30,7 @@ jobs:
 
       - name: Add packages
         working-directory: app
-        run: flutter pub add flutter_local_notifications:^18.0.1 timezone shared_preferences local_notifier
+        run: flutter pub add flutter_local_notifications:^18.0.1 timezone shared_preferences local_notifier device_calendar:^4.3.3
 
       - name: Patch Android config for alarms
         run: |
@@ -44,6 +44,8 @@ jobs:
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
               <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
               <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+              <uses-permission android:name="android.permission.READ_CALENDAR"/>
+              <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
               '''
           recv = '''<receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"/>
                   <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
